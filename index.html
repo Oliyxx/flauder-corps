@@ -546,7 +546,7 @@ function remoteCall(name,args){
 function call(name){return remoteCall(name,Array.prototype.slice.call(arguments,1));}
 
 /* ---------- Données ---------- */
-var TABLES=['properties','entries','tenants','rents','items','tasks','taskLog'];
+var TABLES=['properties','entries','tenants','rents','items','tasks','taskLog','docs','charges','contractors'];
 var S={db:null,rootUrl:'',loaded:false,user:lsGet('fc_user','Olivier')};
 function emptyDb(){var d={};TABLES.forEach(function(t){d[t]=[];});return d;}
 function loadSnap(){
@@ -589,7 +589,7 @@ function save(t,o){
 }
 function remove(t,id){
   S.db[t]=S.db[t].filter(function(x){return x.id!==id;});
-  if(t==='properties'){['entries','tenants','rents','items','tasks','taskLog'].forEach(function(k){S.db[k]=S.db[k].filter(function(x){return x.propertyId!==id;});});}
+  if(t==='properties'){['entries','tenants','rents','items','tasks','taskLog','docs','charges'].forEach(function(k){S.db[k]=S.db[k].filter(function(x){return x.propertyId!==id;});});}
   if(t==='tasks')S.db.taskLog=S.db.taskLog.filter(function(x){return x.taskId!==id;});
   saveSnap();enqueue('api_remove',[t,id]);
 }
@@ -664,6 +664,7 @@ function upcoming(){
       if(!rr||rr.received<=0){var day=Math.min(Math.max(t.rentDay||1,1),28),ds2=ym+'-'+pad(day);
         out.push({date:ds2,ic:'💶',label:'Loyer de '+p.name,sub:'À encaisser · '+money(exp),k:daysTo(ds2)<0?'late':daysTo(ds2)<=5?'soon':'ok',pid:p.id,tab:'loyers'});}}
   });
+  proUpcoming(out,P);
   out.sort(function(a,b){return a.date<b.date?-1:a.date>b.date?1:0;});
   return out;
 }
@@ -832,6 +833,8 @@ function viewSettings(){
   var c1=e('div',{class:'card p'},e('div',{class:'fld'},e('label',{for:'f-user',text:'Prénom affiché'}),nameIn),
     e('button',{type:'button',class:'btn primary',text:'Enregistrer',onclick:function(){S.user=nameIn.value.trim()||'Olivier';lsSet('fc_user',S.user);toast('Prénom enregistré');}}));
   wrap.appendChild(c1);
+  var LL=landlord();
+  wrap.appendChild(e('div',{class:'card p'},e('div',{class:'kv'},e('span',{text:'Bailleur (quittances, courriers)'}),e('b',{text:LL.name||'À renseigner'})),e('div',{class:'acts'},e('button',{type:'button',class:'btn',text:'Modifier le bailleur',onclick:function(){landlordSheet(function(){render();});}}))));
   var drive=safeUrl(S.rootUrl);
   wrap.appendChild(e('div',{class:'card p'},
     e('div',{class:'kv'},e('span',{text:'Dossier Drive'}),drive?e('a',{href:drive,target:'_blank',rel:'noopener',text:'Ouvrir Flauder Corp'}):e('b',{text:'—'})),
@@ -841,12 +844,12 @@ function viewSettings(){
     if(out.dataset.sure){lsDel('fc_cfg');lsDel('fc_db');lsDel('fc_q');location.hash='';location.reload();}
     else{out.dataset.sure='1';out.textContent='Confirmer la déconnexion';setTimeout(function(){delete out.dataset.sure;out.textContent='Se déconnecter';},4000);}}});
   wrap.appendChild(e('div',{class:'card p'},e('p',{style:'margin:0 0 10px;color:var(--mut);font-size:13px',text:'Tes données restent dans ton Google Sheet et ton Drive. Se déconnecter n’efface rien là-bas.'}),out));
-  wrap.appendChild(e('p',{style:'text-align:center;color:var(--mut);font-size:12px',text:'Flauder Corp · version 6 · doux et 3D'}));
+  wrap.appendChild(e('p',{style:'text-align:center;color:var(--mut);font-size:12px',text:'Flauder Corp · version 7 · propriétaire'}));
   return e('div',{class:'view'},simpleTop('Réglages'),wrap);
 }
 
 /* ---------- Fiche d'un bien ---------- */
-function tabsFor(p){return p.type==='rental'?[['resume','Résumé'],['loyers','Loyers'],['locataire','Locataire'],['inventaire','Inventaire'],['maintenance','Maintenance'],['argent','Argent']]:[['resume','Résumé'],['inventaire','Inventaire'],['maintenance','Maintenance'],['argent','Argent']];}
+function tabsFor(p){return p.type==='rental'?[['resume','Résumé'],['loyers','Loyers'],['locataire','Locataire'],['documents','Documents'],['fiscal','Fiscal'],['travaux','Travaux'],['inventaire','Inventaire'],['maintenance','Maintenance'],['argent','Argent']]:[['resume','Résumé'],['inventaire','Inventaire'],['maintenance','Maintenance'],['argent','Argent']];}
 function viewDetail(pid,tab){
   var p=byId('properties',pid);
   if(!p){return e('div',{class:'view'},simpleTop('Bien introuvable'),e('div',{class:'wrap'},e('div',{class:'empty'},'Ce bien n’existe plus.')));}
@@ -856,7 +859,7 @@ function viewDetail(pid,tab){
   var bar=e('div',{class:'tabs',role:'tablist'});
   tabs.forEach(function(t){bar.appendChild(e('button',{type:'button',role:'tab','aria-selected':String(t[0]===tab),class:'tab'+(t[0]===tab?' on':''),text:t[1],onclick:function(){location.hash='#/b/'+pid+'/'+t[0];}}));});
   var body=e('div',{class:'wrap',style:'margin-top:12px'});
-  ({resume:tabResume,loyers:tabLoyers,locataire:tabLocataire,inventaire:tabInventaire,maintenance:tabMaintenance,argent:tabArgent})[tab](p,body);
+  ({resume:tabResume,loyers:tabLoyers,locataire:tabLocataire,documents:tabDocuments,fiscal:tabFiscal,travaux:tabTravaux,inventaire:tabInventaire,maintenance:tabMaintenance,argent:tabArgent})[tab](p,body);
   var v=e('div',{class:'view'},top,bar,body);
   setTimeout(function(){var a=bar.querySelector('.on');if(a&&a.scrollIntoView)a.scrollIntoView({inline:'center',block:'nearest'});},30);
   return v;
@@ -892,12 +895,14 @@ function tabLocataire(p,body){
   if(!t){body.appendChild(e('div',{class:'card p'},e('div',{class:'empty'},e('b',{text:'🔑'}),'Aucun locataire renseigné.'),e('div',{class:'acts',style:'justify-content:center'},e('button',{type:'button',class:'btn gold',text:'Ajouter le locataire',onclick:function(){tenantSheet(p);}}))));return;}
   body.appendChild(e('div',{class:'card p'},
     kv('Nom',t.name),kv('Téléphone',t.phone),kv('E-mail',t.email),kv('Début du bail',t.leaseStart?fmtDate(t.leaseStart):''),
-    kv('Loyer',money(t.rent)),kv('Charges',money(t.charges)),kv('Jour de paiement',t.rentDay?'Le '+t.rentDay:''),
+    kv('Loyer',money(t.rent)+(t.irlQuarter?' · indice '+t.irlQuarter:'')),kv('Charges',money(t.charges)),kv('Jour de paiement',t.rentDay?'Le '+t.rentDay:''),
     kv('Dépôt de garantie',t.deposit?money(t.deposit)+(t.depositDate?' · versé le '+fmtDate(t.depositDate):''):''),
     kv('Assurance valable jusqu’au',t.insuranceEnd?fmtDate(t.insuranceEnd):''),kv('Clés remises',t.keys?String(t.keys):''),kv('Notes',t.notes)));
   var acts=e('div',{class:'acts'},e('button',{type:'button',class:'btn primary',text:'Modifier',onclick:function(){tenantSheet(p,t);}}));
   if(t.phone)acts.appendChild(e('a',{class:'btn',href:'tel:'+t.phone.replace(/[^\d+]/g,''),text:'Appeler'}));
+  acts.appendChild(e('button',{type:'button',class:'btn gold',text:'Réviser (IRL)',onclick:function(){irlSheet(p,t);}}));
   body.appendChild(acts);
+  leaseBlock(p,t,body);
 }
 
 function tabLoyers(p,body){
@@ -911,10 +916,11 @@ function tabLoyers(p,body){
     var r=rentRow(p.id,m),rec=r?r.received:0,ex=r&&r.expected?r.expected:exp,paid=rec>=ex&&ex>0;
     var st=paid?['ok','Encaissé le '+fmtDate(r.receivedDate)]:(m<ym0?['late','Non encaissé']:['plan','À encaisser']);
     if(rec>0&&!paid)st=['soon','Partiel : '+money(rec)];
-    var btn=paid?e('button',{type:'button',class:'btn sm',text:'Annuler',onclick:function(ev){setRent(p,m,false,ev);}}):e('button',{type:'button',class:'btn sm gold',text:'Encaissé',onclick:function(ev){setRent(p,m,true,ev);}});
-    list.appendChild(e('div',{class:'li'},e('div',{class:'ic',text:paid?'✅':m<ym0?'⚠️':'💶'}),e('div',{class:'mid'},e('b',{text:fmtMonth(m)}),e('small',{text:st[1]})),e('div',{class:'end'},money(ex),e('small',{text:''})),btn));
+    var btn=paid?e('div',{style:'display:flex;flex-direction:column;gap:5px'},e('button',{type:'button',class:'btn sm primary',text:'Quittance',onclick:function(){quittanceSheet(p,t,m);}}),e('button',{type:'button',class:'btn sm',text:'Annuler',onclick:function(ev){setRent(p,m,false,ev);}})):e('div',{style:'display:flex;flex-direction:column;gap:5px'},e('button',{type:'button',class:'btn sm gold',text:'Encaissé',onclick:function(ev){setRent(p,m,true,ev);}}),m<ym0?e('button',{type:'button',class:'btn sm',text:'Relancer',onclick:function(){relanceSheet(p,t);}}):null);
+    list.appendChild(e('div',{class:'li'},e('div',{class:'ic',text:paid?'✅':m<ym0?'⚠️':'💶'}),e('div',{class:'mid'},e('b',{text:fmtMonth(m)}),e('small',{text:st[1]}),e('small',{style:'font-weight:700;color:var(--ink)',text:money(ex)})),btn));
   });
   body.appendChild(list);
+  chargesBlock(p,t,body);
 }
 function setRent(p,m,paid,ev){
   var ex=expectedRent(p.id);
@@ -1549,6 +1555,479 @@ function mountGL(host,list,dark,M){
   }catch(err){try{console.warn('webgl indisponible',err);}catch(x){}return null;}
 }
 
+/* ===== Boîte à outils du propriétaire : PDF, IRL, charges, documents, fiscalité, artisans ===== */
+
+/* ---------- Identité du bailleur (gardée sur l'appareil) ---------- */
+function landlord(){try{return JSON.parse(lsGet('fc_landlord','null'))||{};}catch(x){return {};}}
+function landlordSheet(then){
+  var L=landlord();
+  openSheet('Le bailleur',function(close){
+    return buildForm([
+      {k:'name',label:'Nom et prénom',value:L.name||'',req:true,ph:'Ex. Olivier Flauder'},
+      {k:'addr',label:'Adresse du bailleur',value:L.addr||'',req:true,ph:'4 rue du Château, 57140 Saulny'},
+      {k:'city',label:'Fait à (ville)',value:L.city||'Saulny'}
+    ],{submit:'Enregistrer',onSubmit:function(v){lsSet('fc_landlord',JSON.stringify({name:v.name,addr:v.addr,city:v.city||''}));close();toast('Bailleur enregistré');if(then)then();}});
+  });
+}
+function needLandlord(then){var L=landlord();if(L.name&&L.addr){then(L);return;}landlordSheet(function(){then(landlord());});}
+
+/* ---------- Petit générateur de PDF (A4, Helvetica) ---------- */
+var CP1252={'€':128,'‚':130,'„':132,'…':133,'‘':145,'’':146,'“':147,'”':148,'•':149,'–':150,'—':151,'œ':156,'Œ':140};
+function pdfStr(s){
+  var o='';s=String(s==null?'':s);
+  for(var i=0;i<s.length;i++){
+    var ch=s[i],c=s.charCodeAt(i);
+    if(CP1252[ch])c=CP1252[ch];else if(c===0xA0||c===0x202F||c===0x2009)c=32;else if(c>255)c=63;
+    var h=c.toString(16);o+='\\'+('00'+c.toString(8)).slice(-3);void h;
+  }
+  return o;
+}
+function tw(s,size,bold){
+  var w=0;
+  for(var i=0;i<s.length;i++){var c=s[i];
+    w+=/[ijl.,;:'!|I ]/.test(c)?0.27:/[ftr()\-\/]/.test(c)?0.34:/[mwMW@%]/.test(c)?0.84:/[A-Z0-9€]/.test(c)?0.64:0.53;}
+  return w*size*(bold?1.06:1);
+}
+function wrapText(s,size,maxW,bold){
+  var out=[];String(s).split('\n').forEach(function(par){
+    var words=par.split(' '),line='';
+    words.forEach(function(w){var t=line?line+' '+w:w;if(tw(t,size,bold)>maxW&&line){out.push(line);line=w;}else line=t;});
+    out.push(line);
+  });
+  return out;
+}
+function PDF(){
+  var ops=[],y=800,L=56,R=539;
+  var me={
+    y:function(){return y;},gap:function(n){y-=n;return me;},
+    text:function(s,o){o=o||{};var size=o.size||11,x=o.x==null?L:o.x;
+      var lines=o.nowrap?[String(s)]:wrapText(s,size,(o.w||(R-x)),o.bold);
+      lines.forEach(function(ln){
+        var px=x;if(o.align==='right')px=R-tw(ln,size,o.bold);else if(o.align==='center')px=(L+R)/2-tw(ln,size,o.bold)/2;
+        var col=o.color||[0.1,0.12,0.2];
+        ops.push('BT /'+(o.bold?'F2':'F1')+' '+size+' Tf '+col.join(' ')+' rg '+px.toFixed(1)+' '+y.toFixed(1)+' Td ('+pdfStr(ln)+') Tj ET');
+        y-=(o.lead||size*1.45);
+      });return me;},
+    rule:function(o){o=o||{};ops.push((o.color||'0.85 0.87 0.91')+' RG '+(o.w||0.8)+' w '+L+' '+y.toFixed(1)+' m '+R+' '+y.toFixed(1)+' l S');y-=(o.after==null?14:o.after);return me;},
+    box:function(h,col){ops.push((col||'0.95 0.96 0.98')+' rg '+L+' '+(y-h+10).toFixed(1)+' '+(R-L)+' '+h+' re f');return me;},
+    row:function(a,b,o){o=o||{};var size=o.size||11;
+      ops.push('BT /'+(o.bold?'F2':'F1')+' '+size+' Tf 0.1 0.12 0.2 rg '+(L+10)+' '+y.toFixed(1)+' Td ('+pdfStr(a)+') Tj ET');
+      var px=R-10-tw(b,size,o.bold);
+      ops.push('BT /'+(o.bold?'F2':'F1')+' '+size+' Tf 0.1 0.12 0.2 rg '+px.toFixed(1)+' '+y.toFixed(1)+' Td ('+pdfStr(b)+') Tj ET');
+      y-=(o.lead||size*1.7);return me;},
+    header:function(title,sub){
+      ops.push('0.09 0.13 0.28 rg 0 782 595 60 re f');
+      ops.push('BT /F2 20 Tf 1 1 1 rg 56 806 Td ('+pdfStr(title)+') Tj ET');
+      if(sub)ops.push('BT /F1 10 Tf 0.85 0.78 0.5 rg 56 790 Td ('+pdfStr(sub)+') Tj ET');
+      y=744;return me;},
+    build:function(){
+      var objs=[];
+      function add(s){objs.push(s);return objs.length;}
+      add('<< /Type /Catalog /Pages 2 0 R >>');add('<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+      add('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>');
+      add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
+      add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
+      var content=ops.join('\n');
+      add('<< /Length '+content.length+' >>\nstream\n'+content+'\nendstream');
+      var out='%PDF-1.4\n',off=[];
+      objs.forEach(function(o,i){off.push(out.length);out+=(i+1)+' 0 obj\n'+o+'\nendobj\n';});
+      var xr=out.length;
+      out+='xref\n0 '+(objs.length+1)+'\n0000000000 65535 f \n';
+      off.forEach(function(n){out+=('0000000000'+n).slice(-10)+' 00000 n \n';});
+      out+='trailer\n<< /Size '+(objs.length+1)+' /Root 1 0 R >>\nstartxref\n'+xr+'\n%%EOF';
+      var u=new Uint8Array(out.length);for(var i=0;i<out.length;i++)u[i]=out.charCodeAt(i)&255;
+      return u;}
+  };
+  return me;
+}
+function bytesB64(u){var s='',n=0x8000;for(var i=0;i<u.length;i+=n)s+=String.fromCharCode.apply(null,u.subarray(i,i+n));return btoa(s);}
+function eur(n){return money(n).replace(/ | /g,' ');}
+function longDate(s){var d=pd(s);return d.getDate()+(d.getDate()===1?'er':'')+' '+MOISL[d.getMonth()]+' '+d.getFullYear();}
+function monthRange(ym){var p=ym.split('-').map(Number),last=new Date(p[0],p[1],0).getDate();return 'du 1er au '+last+' '+MOISL[p[1]-1]+' '+p[0];}
+function monthAfter(ym,n){var p=ym.split('-').map(Number),d=new Date(p[0],p[1]-1+n,1);return d.getFullYear()+'-'+pad(d.getMonth()+1);}
+
+/* Feuille « document prêt » : ouvrir, partager, classer dans le Drive */
+function pdfSheet(title,filename,bytes,pid,path){
+  var blob=new Blob([bytes],{type:'application/pdf'}),url=URL.createObjectURL(blob);
+  openSheet(title,function(close){
+    var st=e('p',{class:'sub-t',style:'margin:8px 0 0',text:''});
+    var open=e('a',{class:'btn primary',href:url,target:'_blank',rel:'noopener',text:'Ouvrir le PDF'});
+    var share=e('button',{type:'button',class:'btn',text:'Partager',onclick:function(){
+      try{var f=new File([blob],filename,{type:'application/pdf'});
+        if(navigator.canShare&&navigator.canShare({files:[f]})){navigator.share({files:[f],title:title}).catch(function(){});return;}}catch(x){}
+      window.open(url,'_blank');}});
+    var drive=e('button',{type:'button',class:'btn gold',text:'Classer dans le Drive',onclick:function(){
+      drive.disabled=true;st.textContent='Envoi…';
+      call('api_upload',pid,path,safeFile(filename.replace(/\.pdf$/i,''))+'.pdf','application/pdf',bytesB64(bytes)).then(function(r){
+        st.textContent='';st.appendChild(document.createTextNode('✓ Classé dans le Drive · '));if(safeUrl(r.url))st.appendChild(e('a',{href:safeUrl(r.url),target:'_blank',rel:'noopener',text:'Ouvrir'}));buzz(10);
+      }).catch(function(x){drive.disabled=false;st.textContent=errMsg(x);});}});
+    return e('div',{},e('div',{class:'card p',style:'text-align:center'},e('div',{style:'font-size:34px',text:'📄'}),e('b',{text:filename}),e('div',{class:'sub-t',text:'Document prêt'})),
+      e('div',{class:'acts'},open,share,drive),st);
+  });
+}
+
+/* ---------- Quittance, relance, révision, charges ---------- */
+function partyBlock(pdf,L,t,p){
+  pdf.text('Bailleur',{bold:true,size:10,color:[0.45,0.5,0.6]}).text(L.name+'\n'+L.addr,{size:11});
+  pdf.gap(6).text('Locataire',{bold:true,size:10,color:[0.45,0.5,0.6]}).text(t.name,{size:11});
+  pdf.gap(6).text('Logement concerné',{bold:true,size:10,color:[0.45,0.5,0.6]}).text([p.address,p.city].filter(Boolean).join(', ')||p.name,{size:11});
+  pdf.gap(10).rule();
+}
+function quittancePDF(p,t,ym,L){
+  var r=rentRow(p.id,ym),rent=t.rent||0,ch=t.charges||0,tot=r&&r.expected?r.expected:r2(rent+ch),rec=r?r.received:0,full=rec>=tot&&tot>0;
+  var pdf=PDF();
+  pdf.header(full?'QUITTANCE DE LOYER':'REÇU DE PAIEMENT',fmtMonth(ym).replace(/^./,function(c){return c.toUpperCase();}));
+  partyBlock(pdf,L,t,p);
+  pdf.text(full?'Je soussigné(e) '+L.name+', propriétaire du logement désigné ci-dessus, déclare avoir reçu de '+t.name+' la somme de '+eur(rec)+' au titre du loyer et des charges pour la période '+monthRange(ym)+', et lui en donne quittance, sous réserve de tous mes droits.'
+    :'Je soussigné(e) '+L.name+' déclare avoir reçu de '+t.name+' la somme de '+eur(rec)+' à valoir sur le loyer et les charges de la période '+monthRange(ym)+'. Ce document est un reçu : il ne vaut pas quittance, le solde restant dû étant de '+eur(r2(tot-rec))+'.',{size:11,lead:17});
+  pdf.gap(14).box(84);pdf.gap(2);
+  pdf.row('Loyer (hors charges)',eur(rent));pdf.row('Provision pour charges',eur(ch));pdf.rule({after:8});pdf.row('Total du terme',eur(tot),{bold:true});pdf.row('Somme reçue',eur(rec),{bold:true});
+  pdf.gap(34);
+  var dt=(r&&r.receivedDate)||today();
+  pdf.text('Fait à '+(L.city||'')+(L.city?', ':'')+'le '+longDate(today())+(r&&r.receivedDate?'  ·  paiement reçu le '+longDate(dt):''),{size:11});
+  pdf.gap(36).text('Signature du bailleur',{size:10,color:[0.45,0.5,0.6]});pdf.gap(30).text(L.name,{size:11,bold:true});
+  pdf.gap(24).text('Quittance établie conformément à l’article 21 de la loi n° 89-462 du 6 juillet 1989.',{size:8.5,color:[0.5,0.55,0.62]});
+  return pdf.build();
+}
+function dueMonths(p,t){
+  var ex=expectedRent(p.id),start=t.leaseStart?ymOf(t.leaseStart):'',ym0=ymOf(today()),out=[];
+  lastMonths(12).forEach(function(m){if(m>=ym0||(start&&m<start))return;
+    var r=rentRow(p.id,m),e1=r&&r.expected?r.expected:ex,rec=r?r.received:0;if(rec<e1)out.push({m:m,due:r2(e1-rec)});});
+  return out.reverse();
+}
+function relanceText(p,t,L,due){
+  var tot=0;due.forEach(function(d){tot+=d.due;});tot=r2(tot);
+  var lines=due.map(function(d){return '• '+fmtMonth(d.m)+' : '+eur(d.due);}).join('\n');
+  return {tot:tot,lines:lines,body:'Madame, Monsieur '+t.name+',\n\nSauf erreur de ma part, je n’ai pas reçu le règlement de votre loyer pour la ou les période(s) suivante(s) :\n\n'+lines+'\n\nSoit un total de '+eur(tot)+'.\n\nJe vous remercie de bien vouloir procéder au paiement dans les meilleurs délais. Si ce règlement a été effectué entre-temps, merci de ne pas tenir compte de ce message.\n\nCordialement,\n'+L.name};
+}
+function relancePDF(p,t,L,due){
+  var tx=relanceText(p,t,L,due),pdf=PDF();
+  pdf.header('RELANCE DE LOYER','Rappel amiable');
+  pdf.text(L.name+'\n'+L.addr,{size:11}).gap(10).text(t.name+'\n'+([p.address,p.city].filter(Boolean).join(', ')),{size:11,align:'right',x:300,w:239});
+  pdf.gap(14).text('Fait à '+(L.city||'')+(L.city?', ':'')+'le '+longDate(today()),{size:11,align:'right'});
+  pdf.gap(10).text('Objet : loyer impayé — rappel amiable',{bold:true,size:12}).gap(10).rule();
+  pdf.text(tx.body,{size:11,lead:16.5});
+  return pdf.build();
+}
+function relanceSheet(p,t){
+  needLandlord(function(L){
+    var due=dueMonths(p,t);
+    if(!due.length){toast('Aucun loyer en retard 🎉');return;}
+    var tx=relanceText(p,t,L,due);
+    openSheet('Relancer '+t.name,function(close){
+      var acts=e('div',{class:'acts'},
+        e('button',{type:'button',class:'btn primary',text:'Lettre PDF',onclick:function(){close();pdfSheet('Lettre de relance','Relance loyer '+today()+'.pdf',relancePDF(p,t,L,due),p.id,['Relances']);}}));
+      if(t.email)acts.appendChild(e('a',{class:'btn',href:'mailto:'+encodeURIComponent(t.email).replace('%40','@')+'?subject='+encodeURIComponent('Loyer en attente – '+p.name)+'&body='+encodeURIComponent(tx.body),text:'E-mail'}));
+      if(t.phone)acts.appendChild(e('a',{class:'btn',href:'sms:'+t.phone.replace(/[^\d+]/g,'')+'?&body='+encodeURIComponent('Bonjour, sauf erreur de ma part le loyer ('+due.map(function(d){return fmtMonth(d.m);}).join(', ')+', '+eur(tx.tot)+') n’a pas été reçu. Merci de régulariser. '+L.name),text:'SMS'}));
+      return e('div',{},e('div',{class:'card p'},e('b',{text:eur(tx.tot)+' en attente'}),e('div',{class:'sub-t',style:'white-space:pre-line',text:tx.lines})),acts);
+    });
+  });
+}
+function quittanceSheet(p,t,ym){
+  needLandlord(function(L){
+    var f='Quittance '+ym+' '+safeFile(t.name)+'.pdf';
+    pdfSheet('Quittance de '+fmtMonth(ym),f,quittancePDF(p,t,ym,L),p.id,['Quittances',ym.slice(0,4)]);
+  });
+}
+
+/* Révision annuelle du loyer (IRL) */
+function irlSheet(p,t){
+  needLandlord(function(L){
+    openSheet('Révision du loyer (IRL)',function(close){
+      var ref=t.irlRef||'',out=e('div',{class:'card p',style:'text-align:center'});
+      var holder=e('div');
+      var form=buildForm([
+        {k:'ref',label:'Indice de référence (celui du bail)'+(t.irlQuarter?' · '+t.irlQuarter:''),type:'num',value:ref,req:true,ph:'Ex. 145,77',half:true},
+        {k:'new',label:'Nouvel indice (INSEE)',type:'num',value:'',req:true,ph:'Dernier publié',half:true},
+        {k:'quarter',label:'Trimestre du nouvel indice',value:'',ph:'Ex. T3 2026'},
+        {k:'from',label:'Nouveau loyer applicable dès le',type:'date',value:t.leaseStart?(function(){var a=t.leaseStart.slice(5),y=+today().slice(0,4);return y+'-'+a;})():today()}
+      ],{submit:'Appliquer le nouveau loyer',onSubmit:function(v){
+        if(!(v.ref>0)||!(v.new>0)){toast('Indices invalides',true);return;}
+        var nr=r2(t.rent*v.new/v.ref);
+        save('tenants',Object.assign({},t,{rent:nr,irlRef:v.new,irlQuarter:v.quarter||''}));
+        var tx=t;close();toast('Loyer passé à '+money(nr));render();
+        setTimeout(function(){var pdf=PDF();pdf.header('RÉVISION DU LOYER','Indice de référence des loyers (IRL)');
+          pdf.text(L.name+'\n'+L.addr,{size:11}).gap(8).text(tx.name+'\n'+([p.address,p.city].filter(Boolean).join(', ')),{size:11,align:'right',x:300,w:239});
+          pdf.gap(12).text('Fait à '+(L.city||'')+(L.city?', ':'')+'le '+longDate(today()),{size:11,align:'right'});
+          pdf.gap(8).text('Objet : révision annuelle du loyer',{bold:true,size:12}).gap(6).rule();
+          pdf.text('Madame, Monsieur '+tx.name+',\n\nConformément à la clause de révision de votre bail, le loyer est révisé selon la variation de l’indice de référence des loyers (IRL) publié par l’INSEE.',{size:11,lead:16.5});
+          pdf.gap(8).box(112);pdf.gap(2);
+          pdf.row('Loyer actuel (hors charges)',eur(tx.rent));pdf.row('Indice de référence'+(tx.irlQuarter?' ('+tx.irlQuarter+')':''),String(v.ref).replace('.',','));
+          pdf.row('Nouvel indice'+(v.quarter?' ('+v.quarter+')':''),String(v.new).replace('.',','));pdf.rule({after:8});
+          pdf.row('Nouveau loyer (hors charges)',eur(nr),{bold:true});
+          pdf.gap(14).text('Calcul : '+eur(tx.rent)+' × '+String(v.new).replace('.',',')+' ÷ '+String(v.ref).replace('.',',')+' = '+eur(nr)+'.',{size:10,color:[0.4,0.45,0.55]});
+          pdf.gap(10).text('Ce nouveau loyer est applicable à compter du '+longDate(v.from||today())+'. Les charges restent inchangées.\n\nVeuillez agréer, Madame, Monsieur, mes salutations distinguées.\n\n'+L.name,{size:11,lead:16.5});
+          pdfSheet('Lettre de révision','Révision loyer '+(v.from||today())+'.pdf',pdf.build(),p.id,['Révisions de loyer']);},350);
+      }});
+      var I={};form.querySelectorAll('input').forEach(function(x){I[x.id]=x;});
+      function upd(){var a=parseNum(I['f-ref'].value),b=parseNum(I['f-new'].value);
+        out.replaceChildren(a>0&&b>0?e('div',{},e('small',{class:'sub-t',text:'Nouveau loyer estimé'}),e('div',{style:'font-size:26px;font-weight:800',text:money(r2(t.rent*b/a))}),e('div',{class:'sub-t',text:(b>=a?'+':'')+money(r2(t.rent*b/a-t.rent))+' par mois'})):e('div',{class:'sub-t',text:'Saisis les deux indices pour voir le calcul.'}));}
+      form.addEventListener('input',upd);upd();
+      holder.appendChild(form);
+      return e('div',{},e('p',{class:'sub-t',style:'margin:0 0 10px',text:'Nouveau loyer = loyer actuel × nouvel indice ÷ indice de référence. L’indice du bail est celui du trimestre indiqué dans le contrat ; le nouvel indice est celui du même trimestre un an plus tard (publié par l’INSEE). Attention : la révision est interdite pour un logement classé F ou G au DPE, et le bail doit contenir une clause de révision.'}),out,holder);
+    });
+  });
+}
+
+/* Régularisation des charges */
+function chargesSheet(p,t,c){
+  openSheet(c?'Modifier la régularisation':'Régularisation des charges',function(close){
+    var y=c?c.year:String(+today().slice(0,4)-1);
+    return buildForm([
+      {k:'year',label:'Année concernée',type:'num',value:y,req:true,half:true},
+      {k:'date',label:'Date de régularisation',type:'date',value:c?c.date:today(),half:true},
+      {k:'provisions',label:'Provisions versées (€)',type:'num',value:c?c.provisions:r2((t.charges||0)*12),req:true,half:true},
+      {k:'real',label:'Charges réelles (€)',type:'num',value:c?c.real:'',req:true,half:true},
+      {k:'note',label:'Détail (eau, ordures ménagères, entretien…)',type:'area',value:c?c.note:''}
+    ],{submit:'Enregistrer',onSubmit:function(v){
+      var yr=String(Math.round(v.year));if(!/^\d{4}$/.test(yr)){toast('Année invalide',true);return;}
+      var id=c?c.id:'ch-'+p.id+'-'+yr;
+      save('charges',{id:id,propertyId:p.id,year:yr,provisions:v.provisions,real:v.real,date:v.date||today(),note:v.note});
+      close();var d=r2(v.real-v.provisions);toast(d>0?'Le locataire doit '+money(d):d<0?'À rembourser : '+money(-d):'Charges équilibrées');render();
+    },del:c?function(){remove('charges',c.id);close();render();}:null});
+  });
+}
+function chargesPDF(p,t,L,c){
+  var d=r2(c.real-c.provisions),pdf=PDF();
+  pdf.header('RÉGULARISATION DES CHARGES','Année '+c.year);
+  partyBlock(pdf,L,t,p);
+  pdf.text('Madame, Monsieur '+t.name+',\n\nVoici la régularisation annuelle des charges locatives pour l’année '+c.year+', établie en comparant les provisions que vous avez versées et les charges réellement supportées.',{size:11,lead:16.5});
+  pdf.gap(10).box(72);pdf.gap(2);
+  pdf.row('Provisions versées en '+c.year,eur(c.provisions));pdf.row('Charges réelles '+c.year,eur(c.real));pdf.rule({after:8});
+  pdf.row(d>0?'Solde dû par le locataire':d<0?'Solde à rembourser au locataire':'Solde',eur(Math.abs(d)),{bold:true});
+  if(c.note)pdf.gap(10).text('Détail : '+c.note,{size:10,color:[0.4,0.45,0.55]});
+  pdf.gap(14).text('Les pièces justificatives sont tenues à votre disposition pendant un mois à compter de l’envoi de ce décompte.\n\nFait à '+(L.city||'')+(L.city?', ':'')+'le '+longDate(today())+'\n\n'+L.name,{size:11,lead:16.5});
+  return pdf.build();
+}
+function chargesBlock(p,t,body){
+  var list=S.db.charges.filter(function(c){return c.propertyId===p.id;}).sort(function(a,b){return a.year<b.year?1:-1;});
+  body.appendChild(e('div',{class:'grp',text:'Régularisation des charges'}));
+  var c1=e('div',{class:'card'});
+  list.forEach(function(c){var d=r2(c.real-c.provisions);
+    c1.appendChild(e('div',{class:'li'},e('div',{class:'ic',text:'🧮'}),
+      e('button',{type:'button',class:'mid',style:'text-align:left',onclick:function(){chargesSheet(p,t,c);}},e('b',{text:'Année '+c.year}),e('small',{text:'Provisions '+money(c.provisions)+' · réel '+money(c.real)})),
+      e('div',{class:'end'},e('span',{class:'pill '+(d>0?'soon':d<0?'plan':'ok'),text:d>0?'Dû '+money(d):d<0?'Rendre '+money(-d):'Équilibré'}),
+        e('div',{style:'margin-top:6px'},e('button',{type:'button',class:'btn sm',text:'Lettre',onclick:function(){needLandlord(function(L){pdfSheet('Régularisation '+c.year,'Régularisation charges '+c.year+'.pdf',chargesPDF(p,t,L,c),p.id,['Charges']);});}})))));
+  });
+  if(!list.length)c1.appendChild(e('div',{class:'empty',style:'padding:14px'},'Aucune régularisation enregistrée.'));
+  body.appendChild(c1);
+  body.appendChild(e('div',{class:'acts'},e('button',{type:'button',class:'btn',text:'+ Régulariser une année',onclick:function(){chargesSheet(p,t);}})));
+}
+
+/* ---------- Documents et obligations ---------- */
+var DOC_KINDS=[
+  ['bail','Bail de location',0,true],['edl_in','État des lieux d’entrée',0,true],['edl_out','État des lieux de sortie',0,false],
+  ['dpe','DPE (performance énergétique)',10,true],['elec','Diagnostic électricité',6,true],['gaz','Diagnostic gaz',6,false],
+  ['plomb','Plomb (CREP)',6,false],['amiante','Amiante',0,false],['erp','ERP (risques et pollutions)',0.5,true],['termites','Termites',0.5,false],
+  ['pno','Assurance propriétaire non occupant (PNO)',1,true],['assur_loc','Attestation assurance du locataire',1,false],
+  ['taxe','Taxe foncière',1,false],['caution','Acte de caution',0,false],['autre','Autre document',0,false]];
+function docKind(k){for(var i=0;i<DOC_KINDS.length;i++)if(DOC_KINDS[i][0]===k)return DOC_KINDS[i];return DOC_KINDS[DOC_KINDS.length-1];}
+function docsOf(p){return S.db.docs.filter(function(d){return d.propertyId===p;});}
+function docState(d){
+  if(!d.validUntil)return {k:'ok',label:'Sans échéance'};
+  var n=daysTo(d.validUntil);
+  if(n<0)return {k:'late',label:'Expiré depuis '+(-n)+' j'};
+  if(n<=90)return {k:'soon',label:'Expire dans '+n+' j'};
+  return {k:'ok',label:'Valable jusqu’au '+fmtDate(d.validUntil)};
+}
+function docSheet(p,d,kind){
+  var edit=!!d,cur=d?d.kind:(kind||'dpe');
+  openSheet(edit?'Modifier le document':'Nouveau document',function(close){
+    var holder=e('div'),st={kind:cur},keep={};
+    var sel=null;
+    function draw(){
+      var kk=docKind(st.kind);
+      var form=buildForm([
+        {k:'kind',label:'Type de document',type:'select',value:st.kind,opts:DOC_KINDS.map(function(x){return [x[0],x[1]];})},
+        {k:'label',label:'Précision (facultatif)',value:keep.label!=null?keep.label:(d?d.label:''),ph:kk[0]==='dpe'?'Ex. Classe D':'Ex. Lot 1'},
+        {k:'date',label:'Date du document',type:'date',value:keep.date||(d?d.date:today()),half:true},
+        {k:'validUntil',label:'Valable jusqu’au',type:'date',value:keep.validUntil!=null?keep.validUntil:(d?d.validUntil:''),half:true},
+        {k:'docUrl',label:'Fichier',type:'file',value:d?d.docUrl:'',btn:'📎 Ajouter le document',upload:function(f){return uploadTo(p.id,['Documents',kk[1]],today()+' '+kk[1],f);}},
+        {k:'notes',label:'Notes',type:'area',value:d?d.notes:''}
+      ],{submit:'Enregistrer',onSubmit:function(v){
+        var k2=docKind(v.kind),vu=v.validUntil;
+        if(!vu&&k2[2]>0&&v.date){vu=k2[2]<1?addMonths(v.date,Math.round(k2[2]*12)):addMonths(v.date,k2[2]*12);}
+        save('docs',{id:d?d.id:uid(),propertyId:p.id,kind:v.kind,label:v.label,date:v.date,validUntil:vu||'',docUrl:v.docUrl,notes:v.notes});
+        close();toast('Document enregistré'+(vu&&!v.validUntil?' · échéance calculée '+fmtDate(vu):''));render();
+      },del:edit?function(){remove('docs',d.id);close();toast('Document supprimé');render();}:null});
+      var ks=form.querySelector('select');
+      ks.addEventListener('change',function(){keep.label=form.querySelector('#f-label').value;keep.date=form.querySelector('#f-date').value;keep.validUntil='';st.kind=ks.value;draw();});
+      holder.replaceChildren(form);
+    }
+    draw();
+    return e('div',{},e('p',{class:'sub-t',style:'margin:0 0 8px',text:'Laisse « Valable jusqu’au » vide : l’échéance se calcule toute seule (DPE 10 ans, électricité et gaz 6 ans, ERP 6 mois…).'}),holder);
+  });
+}
+function tabDocuments(p,body){
+  var docs=docsOf(p.id);
+  body.appendChild(e('div',{class:'acts',style:'margin-top:0'},e('button',{type:'button',class:'btn gold',text:'+ Ajouter un document',onclick:function(){docSheet(p);}})));
+  body.appendChild(e('div',{class:'grp',text:'Dossier obligatoire'}));
+  var c=e('div',{class:'card'}),by={};
+  docs.forEach(function(d){if(!by[d.kind]||(d.date||'')>(by[d.kind].date||''))by[d.kind]=d;});
+  DOC_KINDS.filter(function(k){return k[3];}).forEach(function(k){
+    var d=by[k[0]],s=d?docState(d):null;
+    c.appendChild(e('button',{type:'button',class:'li',onclick:function(){d?docSheet(p,d):docSheet(p,null,k[0]);}},
+      e('div',{class:'ic',text:d?(s.k==='late'?'⚠️':'✅'):'➕'}),
+      e('div',{class:'mid'},e('b',{text:k[1]}),e('small',{text:d?(d.label?d.label+' · ':'')+'du '+fmtDate(d.date):'Pas encore ajouté'})),
+      e('div',{class:'end'},e('span',{class:'pill '+(d?(s.k==='ok'?'ok':s.k):'plan'),text:d?s.label:'À ajouter'}),d&&d.docUrl&&safeUrl(d.docUrl)?e('small',{text:'📎'}):null)));
+  });
+  body.appendChild(c);
+  var others=docs.filter(function(d){return !docKind(d.kind)[3]||by[d.kind]!==d;}).sort(function(a,b){return (b.date||'')<(a.date||'')?-1:1;});
+  if(others.length){
+    body.appendChild(e('div',{class:'grp',text:'Autres documents'}));
+    var c2=e('div',{class:'card'});
+    others.forEach(function(d){var s=docState(d),k=docKind(d.kind);
+      c2.appendChild(e('button',{type:'button',class:'li',onclick:function(){docSheet(p,d);}},e('div',{class:'ic',text:'📄'}),
+        e('div',{class:'mid'},e('b',{text:k[1]}),e('small',{text:(d.label?d.label+' · ':'')+fmtDate(d.date)})),
+        e('div',{class:'end'},e('span',{class:'pill '+(s.k==='ok'?'ok':s.k),text:s.label}))));});
+    body.appendChild(c2);
+  }
+  body.appendChild(e('p',{class:'sub-t',style:'margin-top:12px',text:'Pour louer, le propriétaire doit remettre : le bail, le DPE, l’état des risques (ERP), le diagnostic électricité et gaz si l’installation a plus de 15 ans, et le constat de plomb pour un immeuble d’avant 1949.'}));
+}
+
+/* ---------- Fin de bail, dépôt de garantie, vacance ---------- */
+function leaseBlock(p,t,body){
+  var rows=[];
+  var noticeEnd=t.noticeDate?addMonths(t.noticeDate,3):'';
+  body.appendChild(e('div',{class:'grp',text:'Fin de bail'}));
+  var c=e('div',{class:'card p'});
+  c.appendChild(kv('Congé reçu le',t.noticeDate?fmtDate(t.noticeDate):''));
+  if(noticeEnd)c.appendChild(kv('Fin de préavis (3 mois, 1 mois en zone tendue)',fmtDate(noticeEnd)));
+  c.appendChild(kv('Départ du locataire',t.leaseEnd?fmtDate(t.leaseEnd):''));
+  if(t.leaseEnd&&t.deposit>0){
+    var d1=addMonths(t.leaseEnd,1),d2=addMonths(t.leaseEnd,2),back=S.db.entries.some(function(x){return x.propertyId===p.id&&x.category==='Dépôt de garantie restitué';});
+    c.appendChild(kv('Dépôt à restituer ('+money(t.deposit)+')',back?'✓ Restitué':'avant le '+fmtDate(d1)+' (ou '+fmtDate(d2)+' si écarts)'));
+    if(!back)c.appendChild(e('div',{class:'acts'},e('button',{type:'button',class:'btn sm gold',text:'Marquer comme restitué',onclick:function(){
+      save('entries',{id:uid(),propertyId:p.id,date:today(),label:'Restitution dépôt de garantie – '+t.name,amount:t.deposit,kind:'expense',category:'Dépôt de garantie restitué',note:'',docUrl:''});toast('Dépôt marqué restitué');render();}})));
+  }
+  if(t.leaseEnd&&t.leaseEnd<today()){
+    var days=-daysTo(t.leaseEnd),lost=r2((t.rent||0)*days/30.4);
+    c.appendChild(e('div',{class:'pill soon',style:'margin-top:8px',text:'Vacant depuis '+days+' j · manque à gagner ≈ '+money(lost,true)}));
+  }
+  body.appendChild(c);
+  body.appendChild(e('div',{class:'acts'},e('button',{type:'button',class:'btn',text:'Dates de congé et de départ',onclick:function(){leaveSheet(p,t);}})));
+}
+function leaveSheet(p,t){
+  openSheet('Congé et départ',function(close){
+    return buildForm([
+      {k:'noticeDate',label:'Congé reçu le',type:'date',value:t.noticeDate},
+      {k:'leaseEnd',label:'Date de départ du locataire',type:'date',value:t.leaseEnd}
+    ],{submit:'Enregistrer',onSubmit:function(v){save('tenants',Object.assign({},t,{noticeDate:v.noticeDate,leaseEnd:v.leaseEnd}));close();toast('Enregistré');render();}});
+  });
+}
+
+/* ---------- Fiscalité et rentabilité ---------- */
+var fiscYear=+today().slice(0,4);
+function yearData(pid,y){
+  var rec=0,dep=0,cats={};
+  S.db.rents.forEach(function(r){if(r.propertyId===pid&&r.month.slice(0,4)===String(y))rec+=r.received;});
+  S.db.entries.forEach(function(x){if(x.propertyId!==pid||x.date.slice(0,4)!==String(y))return;
+    if(x.kind==='income')rec+=x.amount;
+    else if(x.category!=='Dépôt de garantie restitué'){dep+=x.amount;var g=x.category||'Autre';cats[g]=(cats[g]||0)+x.amount;}});
+  return {rec:r2(rec),dep:r2(dep),cats:cats};
+}
+function csvYear(p,y){
+  var rows=[['Date','Type','Catégorie','Libellé','Montant']];
+  S.db.rents.forEach(function(r){if(r.propertyId===p.id&&r.received>0&&r.month.slice(0,4)===String(y))rows.push([r.receivedDate||r.month+'-01','Loyer','Loyer',fmtMonth(r.month),String(r.received).replace('.',',')]);});
+  S.db.entries.forEach(function(x){if(x.propertyId===p.id&&x.date.slice(0,4)===String(y))rows.push([x.date,x.kind==='income'?'Revenu':'Dépense',x.category||'',x.label||'',String(x.amount).replace('.',',')]);});
+  rows.sort(function(a,b){return a[0]<b[0]?-1:1;});
+  return '﻿'+rows.map(function(r){return r.map(function(c){return '"'+String(c).replace(/"/g,'""')+'"';}).join(';');}).join('\r\n');
+}
+function tabFiscal(p,body){
+  var y=fiscYear,D=yearData(p.id,y);
+  var bar=e('div',{class:'seg',style:'margin-bottom:10px'},
+    e('button',{type:'button',text:'‹ '+(y-1),onclick:function(){fiscYear--;render();}}),
+    e('button',{type:'button',class:'on',text:'Année '+y}),
+    e('button',{type:'button',text:(y+1)+' ›',onclick:function(){fiscYear++;render();}}));
+  body.appendChild(bar);
+  body.appendChild(e('div',{class:'mini'},stat('Recettes '+y,money(D.rec),'ok'),stat('Dépenses '+y,money(D.dep))));
+  var micro=r2(D.rec*0.7),reel=r2(D.rec-D.dep),better=micro<=reel?'micro':'reel';
+  body.appendChild(e('div',{class:'grp',text:'Revenu foncier imposable (estimation)'}));
+  var c=e('div',{class:'card p'},
+    kv('Micro-foncier (abattement 30 %)',money(micro)+(D.rec>15000?' · plafond de 15 000 € dépassé':'')),
+    kv('Régime réel (dépenses déduites)',money(reel)),
+    e('div',{class:'pill '+(D.rec>0?'ok':''),style:'margin-top:8px',text:D.rec>0?(better==='micro'?'Le micro-foncier semble plus avantageux':'Le réel semble plus avantageux')+(D.rec>15000&&better==='micro'?' (mais le réel est obligatoire au-delà de 15 000 €)':''):'Aucune recette pour cette année'}));
+  body.appendChild(c);
+  body.appendChild(e('p',{class:'sub-t',style:'margin:6px 2px',text:'Estimation indicative avant prélèvements sociaux. Les charges récupérées auprès du locataire et le capital emprunté ne sont pas déductibles : à vérifier avec ton comptable pour la déclaration 2044.'}));
+  var names=Object.keys(D.cats).sort(function(a,b){return D.cats[b]-D.cats[a];});
+  body.appendChild(e('div',{class:'grp',text:'Dépenses par catégorie'}));
+  var c2=e('div',{class:'card'});
+  names.forEach(function(k){c2.appendChild(e('div',{class:'li'},e('div',{class:'ic',text:'🧾'}),e('div',{class:'mid'},e('b',{text:k}),e('small',{text:Math.round(D.cats[k]/Math.max(D.dep,1)*100)+' % des dépenses'})),e('div',{class:'end expense'},money(D.cats[k]))));});
+  if(!names.length)c2.appendChild(e('div',{class:'empty',style:'padding:14px'},'Aucune dépense enregistrée.'));
+  body.appendChild(c2);
+  var tf=S.db.entries.filter(function(x){return x.propertyId===p.id&&x.category==='Taxe foncière'&&x.date.slice(0,4)===String(y);}).reduce(function(a,x){return a+x.amount;},0);
+  body.appendChild(e('div',{class:'grp',text:'Rentabilité'}));
+  var cost=(p.purchasePrice||0)+(p.notaryFees||0),t=tenantOf(p.id),rent12=t?(t.rent||0)*12:0;
+  var c3=e('div',{class:'card p'});
+  if(p.purchasePrice>0){
+    c3.appendChild(kv('Coût d’acquisition (prix + frais)',money(cost,true)));
+    c3.appendChild(kv('Rentabilité brute',rent12>0?(rent12/(p.purchasePrice||1)*100).toFixed(2).replace('.',',')+' %':''));
+    c3.appendChild(kv('Rentabilité nette '+y,D.rec>0?((D.rec-D.dep)/cost*100).toFixed(2).replace('.',',')+' %':''));
+  }else c3.appendChild(e('div',{class:'empty',style:'padding:8px'},'Renseigne le prix d’achat du bien pour calculer la rentabilité.'));
+  c3.appendChild(kv('Taxe foncière '+y,tf>0?money(tf):'Non enregistrée'));
+  c3.appendChild(e('div',{class:'acts'},e('button',{type:'button',class:'btn sm',text:'Modifier le bien',onclick:function(){propertySheet(p);}})));
+  body.appendChild(c3);
+  body.appendChild(e('div',{class:'acts'},e('button',{type:'button',class:'btn primary',text:'Exporter l’année '+y+' (CSV)',onclick:function(){
+    var blob=new Blob([csvYear(p,y)],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),fn='Flauder '+safeFile(p.name)+' '+y+'.csv';
+    try{var f=new File([blob],fn,{type:'text/csv'});if(navigator.canShare&&navigator.canShare({files:[f]})){navigator.share({files:[f],title:fn}).catch(function(){});return;}}catch(x){}
+    window.open(url,'_blank');}})));
+}
+
+/* ---------- Artisans et historique des travaux ---------- */
+function contractorSheet(c){
+  openSheet(c?'Modifier l’artisan':'Nouvel artisan',function(close){
+    return buildForm([
+      {k:'name',label:'Nom ou entreprise',value:c?c.name:'',req:true},
+      {k:'trade',label:'Métier',value:c?c.trade:'',ph:'Plombier, électricien, chauffagiste…',list:['Plombier','Électricien','Chauffagiste','Peintre','Maçon','Couvreur','Serrurier','Jardinier','Ramoneur','Agent immobilier','Notaire','Comptable']},
+      {k:'phone',label:'Téléphone',type:'tel',value:c?c.phone:'',half:true},{k:'email',label:'E-mail',type:'email',value:c?c.email:'',half:true},
+      {k:'notes',label:'Notes',type:'area',value:c?c.notes:''}
+    ],{submit:'Enregistrer',onSubmit:function(v){save('contractors',{id:c?c.id:uid(),name:v.name,trade:v.trade,phone:v.phone,email:v.email,notes:v.notes});close();toast('Artisan enregistré');render();},
+      del:c?function(){remove('contractors',c.id);close();render();}:null});
+  });
+}
+function tabTravaux(p,body){
+  body.appendChild(e('div',{class:'acts',style:'margin-top:0'},e('button',{type:'button',class:'btn gold',text:'+ Artisan',onclick:function(){contractorSheet();}}),
+    e('button',{type:'button',class:'btn',text:'+ Dépense travaux',onclick:function(){entrySheet(p,null,'expense');}})));
+  body.appendChild(e('div',{class:'grp',text:'Carnet d’artisans'}));
+  var cs=S.db.contractors.slice().sort(function(a,b){return (a.trade||'').localeCompare(b.trade||'')||a.name.localeCompare(b.name);});
+  var c=e('div',{class:'card'});
+  cs.forEach(function(a){
+    c.appendChild(e('div',{class:'li'},e('div',{class:'ic',text:'🛠️'}),
+      e('button',{type:'button',class:'mid',style:'text-align:left',onclick:function(){contractorSheet(a);}},e('b',{text:a.name}),e('small',{text:[a.trade,a.phone].filter(Boolean).join(' · ')||'À compléter'})),
+      e('div',{class:'end'},a.phone?e('a',{class:'btn sm primary',href:'tel:'+a.phone.replace(/[^\d+]/g,''),text:'Appeler'}):null)));
+  });
+  if(!cs.length)c.appendChild(e('div',{class:'empty',style:'padding:14px'},e('b',{text:'🛠️'}),'Ajoute tes artisans de confiance : plombier, électricien…'));
+  body.appendChild(c);
+  body.appendChild(e('div',{class:'grp',text:'Historique des interventions'}));
+  var H=[];
+  S.db.taskLog.forEach(function(l){if(l.propertyId!==p.id)return;var tk=byId('tasks',l.taskId);H.push({d:l.date,t:tk?tk.name:'Intervention',n:l.note,c:l.cost,u:l.photoUrl});});
+  S.db.entries.forEach(function(x){if(x.propertyId===p.id&&x.kind==='expense'&&/^(Entretien|Travaux)/.test(x.category||'')||(x.propertyId===p.id&&['Plomberie','Électricité','Chauffage','Toiture et façade','Extérieur','Serrurerie','Rénovation','Cuisine et salle de bain','Peinture et sols','Énergie'].indexOf(x.category)>=0&&x.kind==='expense'))H.push({d:x.date,t:x.label||x.category,n:x.category,c:x.amount,u:x.docUrl,e:1});});
+  var seen={};H=H.filter(function(h){var k=h.d+h.t+h.c;if(seen[k])return false;seen[k]=1;return true;}).sort(function(a,b){return a.d<b.d?1:-1;});
+  var c2=e('div',{class:'card'});
+  H.forEach(function(h){c2.appendChild(e('div',{class:'li'},e('div',{class:'ic',text:h.e?'🧾':'🔧'}),e('div',{class:'mid'},e('b',{text:h.t}),e('small',{text:fmtDate(h.d)+(h.n?' · '+h.n:'')})),e('div',{class:'end'},h.c>0?money(h.c):'',h.u&&safeUrl(h.u)?e('a',{href:safeUrl(h.u),target:'_blank',rel:'noopener',text:'📎'}):null)));});
+  if(!H.length)c2.appendChild(e('div',{class:'empty',style:'padding:14px'},'Rien pour l’instant. Les tâches « Fait » et les dépenses de travaux apparaissent ici.'));
+  body.appendChild(c2);
+}
+
+/* ---------- Échéances propriétaire (ajoutées à upcoming) ---------- */
+function proUpcoming(out,P){
+  S.db.docs.forEach(function(d){var p=P[d.propertyId];if(!p||!d.validUntil)return;var n=daysTo(d.validUntil);if(n>90||n<-60)return;
+    out.push({date:d.validUntil,ic:'📋',label:docKind(d.kind)[1]+(n<0?' expiré':' à renouveler'),sub:p.name+' · Documents',k:n<0?'late':n<=30?'soon':'ok',pid:p.id,tab:'documents'});});
+  S.db.tenants.forEach(function(t){var p=P[t.propertyId];if(!p)return;
+    if(t.noticeDate){var e1=addMonths(t.noticeDate,3);var n=daysTo(e1);if(n>=-5&&n<=120)out.push({date:e1,ic:'🚪',label:'Fin de préavis de '+t.name,sub:p.name+' · état des lieux de sortie',k:n<=14?'soon':'ok',pid:p.id,tab:'locataire'});}
+    if(t.leaseEnd&&t.deposit>0){var dd=addMonths(t.leaseEnd,1),n2=daysTo(dd);
+      var back=S.db.entries.some(function(x){return x.propertyId===p.id&&x.category==='Dépôt de garantie restitué';});
+      if(!back&&n2<=45&&n2>=-60)out.push({date:dd,ic:'🔐',label:'Restituer le dépôt de garantie',sub:p.name+' · '+money(t.deposit),k:n2<0?'late':n2<=10?'soon':'ok',pid:p.id,tab:'locataire'});}
+    var y=+today().slice(0,4)-1;
+    if(t.rent>0&&t.leaseStart&&!S.db.charges.some(function(c){return c.propertyId===p.id&&c.year===String(y);})&&ymOf(t.leaseStart)<y+'-12'){
+      var ds=(y+1)+'-03-31',n3=daysTo(ds);if(n3<=60&&n3>=-120)out.push({date:ds,ic:'🧮',label:'Régulariser les charges '+y,sub:p.name+' · Loyers',k:n3<0?'late':n3<=20?'soon':'ok',pid:p.id,tab:'loyers'});}
+  });
+  var yr=+today().slice(0,4),tfd=yr+'-10-15';
+  S.db.properties.forEach(function(p){var n=daysTo(tfd);if(n>45||n<-30)return;
+    var paid=S.db.entries.some(function(x){return x.propertyId===p.id&&x.category==='Taxe foncière'&&x.date.slice(0,4)===String(yr);});
+    if(!paid)out.push({date:tfd,ic:'🏛️',label:'Taxe foncière '+yr,sub:p.name+' · prélèvement mi-octobre',k:n<0?'late':n<=14?'soon':'ok',pid:p.id,tab:'argent'});});
+}
+
 
 /* ---------- Fenêtres et formulaires ---------- */
 var closers=[];
@@ -1681,9 +2160,10 @@ function propertySheet(p){
       {k:'name',label:'Nom',value:p?p.name:'',req:true,ph:'Ex. Appartement Metz'},
       {k:'address',label:'Adresse',value:p?p.address:'',ph:'Numéro et rue'},
       {k:'city',label:'Code postal et ville',value:p?p.city:''},
-      {k:'type',label:'Type de bien',type:'select',value:p?p.type:'rental',opts:[['rental','Bien en location'],['home','Résidence principale']]}
+      {k:'type',label:'Type de bien',type:'select',value:p?p.type:'rental',opts:[['rental','Bien en location'],['home','Résidence principale']]},
+      {k:'purchasePrice',label:'Prix d’achat (€)',type:'num',value:p?p.purchasePrice:'',half:true},{k:'notaryFees',label:'Frais de notaire (€)',type:'num',value:p?p.notaryFees:'',half:true}
     ],{submit:edit?'Enregistrer':'Ajouter le bien',onSubmit:function(v){
-      var o=save('properties',{id:p?p.id:uid(),name:v.name,address:v.address,city:v.city,type:v.type,createdAt:p?p.createdAt:today()});
+      var o=save('properties',{id:p?p.id:uid(),name:v.name,address:v.address,city:v.city,type:v.type,createdAt:p?p.createdAt:today(),purchasePrice:v.purchasePrice,notaryFees:v.notaryFees});
       if(!edit){DEFAULT_TASKS.forEach(function(t){save('tasks',{id:uid(),propertyId:o.id,name:t[0],everyMonths:t[1],who:t[2],lastDone:'',nextDue:'',notes:''});});}
       close();toast(edit?'Bien modifié':'Bien ajouté');if(!edit)location.hash='#/b/'+o.id+'/resume';else render();
     },del:edit?function(){remove('properties',p.id);close();toast('Bien supprimé');location.hash='#/biens';}:null,delLabel:'Supprimer ce bien'});
@@ -1815,11 +2295,12 @@ function tenantSheet(p,t){
       {k:'rent',label:'Loyer (€)',type:'num',value:t?t.rent:'',half:true},{k:'charges',label:'Charges (€)',type:'num',value:t?t.charges:'',half:true},
       {k:'deposit',label:'Dépôt de garantie (€)',type:'num',value:t?t.deposit:'',half:true},{k:'depositDate',label:'Versé le',type:'date',value:t?t.depositDate:'',half:true},
       {k:'insuranceEnd',label:'Assurance du locataire valable jusqu’au',type:'date',value:t?t.insuranceEnd:''},
+      {k:'irlRef',label:'Indice IRL du bail',type:'num',value:t?t.irlRef:'',ph:'145,77',half:true},{k:'irlQuarter',label:'Trimestre de l’indice',value:t?t.irlQuarter:'',ph:'T3 2025',half:true},
       {k:'keys',label:'Clés remises (nombre)',type:'num',value:t?t.keys:''},
       {k:'notes',label:'Notes',type:'area',value:t?t.notes:''}
     ],{submit:'Enregistrer',onSubmit:function(v){
       var d=Math.round(v.rentDay);if(v.rentDay&&(d<1||d>31)){toast('Jour de paiement entre 1 et 31',true);return;}
-      save('tenants',{id:t?t.id:'tn-'+p.id,propertyId:p.id,name:v.name,phone:v.phone,email:v.email,leaseStart:v.leaseStart,rent:v.rent,charges:v.charges,rentDay:d||0,deposit:v.deposit,depositDate:v.depositDate,insuranceEnd:v.insuranceEnd,keys:Math.round(v.keys)||0,notes:v.notes});
+      save('tenants',{id:t?t.id:'tn-'+p.id,propertyId:p.id,name:v.name,phone:v.phone,email:v.email,leaseStart:v.leaseStart,rent:v.rent,charges:v.charges,rentDay:d||0,deposit:v.deposit,depositDate:v.depositDate,insuranceEnd:v.insuranceEnd,keys:Math.round(v.keys)||0,notes:v.notes,irlRef:v.irlRef,irlQuarter:v.irlQuarter,leaseEnd:t?t.leaseEnd:'',noticeDate:t?t.noticeDate:''});
       close();toast('Locataire enregistré');render();
     },del:t?function(){remove('tenants',t.id);close();toast('Locataire retiré');render();}:null,delLabel:'Retirer le locataire'});
   });
