@@ -1,0 +1,18 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Diagnostic</title>
+<style>body{font:16px -apple-system,system-ui;margin:20px;max-width:640px}input{width:100%;padding:12px;font-size:15px;box-sizing:border-box}button{padding:12px 18px;font-size:16px;margin-top:10px}pre{white-space:pre-wrap;background:#eef;padding:12px;border-radius:8px}</style></head><body>
+<h2>Diagnostic de connexion</h2>
+<p>Colle l’adresse de l’application web (elle finit par /exec), pas le code de connexion.</p>
+<input id="u" placeholder="https://script.google.com/macros/s/.../exec">
+<button id="b">Tester</button><pre id="o"></pre>
+<script>
+var o=document.getElementById('o');function log(s){o.textContent+=s+'\n';}
+document.getElementById('b').onclick=async function(){
+ var u=document.getElementById('u').value.trim();o.textContent='';
+ if(!/^https:\/\/script\.google\.com\/macros\/s\/[^\/]+\/exec$/.test(u)){log('Adresse non reconnue.');return;}
+ log('Navigateur : '+navigator.userAgent.slice(0,90));
+ try{var r=await fetch(u);log('1. GET : '+r.status+' → '+(await r.text()).slice(0,80));}catch(e){log('1. GET ÉCHEC : '+e.name+' '+e.message);}
+ try{var r=await fetch(u,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({t:'test',fn:'x',args:[]}),redirect:'follow'});log('2. POST : '+r.status+' → '+(await r.text()).slice(0,120));}catch(e){log('2. POST ÉCHEC : '+e.name+' '+e.message);}
+ try{var r=await fetch(u,{method:'POST',body:JSON.stringify({t:'test',fn:'x',args:[]})});log('3. POST sans en-tête : '+r.status+' → '+(await r.text()).slice(0,120));}catch(e){log('3. POST sans en-tête ÉCHEC : '+e.name+' '+e.message);}
+ log('Fin du test.');
+};
+</script></body></html>
